@@ -309,7 +309,18 @@ func _process(delta: float) -> void:
 					keep.append(r)
 			phase = 2
 			_launch()
-	shown = move_toward(shown, target, delta * 0.8)
+	# çubuk: zamana bağlı, hiç durmadan yumuşak ilerler; uzun bir kareden sonra sıçramaz
+	var dt := minf(delta, 1.0 / 30.0)
+	if phase >= 1 and phase < 3:
+		if shown < target:
+			shown += maxf((target - shown) * 2.5 * dt, 0.04 * dt)
+			shown = minf(shown, target)
+		else:
+			# gerçek ilerleme beklenirken bir sonraki adıma doğru yavaşça sürün
+			var creep := minf(target + 0.08, 0.985)
+			shown += (creep - shown) * 0.35 * dt
+	elif phase == 3:
+		shown = move_toward(shown, 1.0, dt * 1.5)
 	bar.value = shown
 	if fade >= 0.0:
 		fade += delta * 2.5
@@ -337,9 +348,9 @@ func _on_boot(f: float, text: String) -> void:
 func _on_done() -> void:
 	phase = 3
 	target = 1.0
-	shown = 1.0
-	bar.value = 1.0
 	get_tree().current_scene = main_node
-	# perde birkaç kare sonra yumuşakça kalkar
-	await get_tree().process_frame
+	# çubuk dolana kadar bekle, sonra perde yumuşakça kalkar
+	while shown < 0.999:
+		await get_tree().process_frame
+	await get_tree().create_timer(0.15).timeout
 	fade = 0.0

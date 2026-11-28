@@ -289,14 +289,18 @@ func _ready() -> void:
 	set_process(false)
 	set_physics_process(false)
 	set_process_unhandled_input(false)
+	# kurulum sırasında 3B sahne çizilmesin (perde zaten önünde): her kare hafif kalır, yükleme ekranı akıcı döner
+	visible = false
 	randomize()
 	touch_mode = OS.has_feature("mobile") or OS.has_feature("web_android") or OS.has_feature("web_ios")
 	# Forward+ / Mobile motorlarında RenderingDevice var; Compatibility (web, telefon) motorunda yok
 	hi_gfx = RenderingServer.get_rendering_device() != null or OS.get_environment("TASO_HI") == "1"
 	_init_skills()
 	_make_set_colors()
+	await _boot_step(0.02, "Tasolar hazırlanıyor")
 	_build_atlas()
 	_make_taso_material()
+	await _boot_step(0.05, "Dokular hazırlanıyor")
 	_make_env_materials()
 	_load_settings()
 	await _boot_step(0.08, "Dükkân kuruluyor")
@@ -314,6 +318,7 @@ func _ready() -> void:
 	_build_pile()
 	await _boot_step(0.55, "Arayüz ve sesler")
 	_build_hud()
+	await _boot_step(0.58, "Sesler hazırlanıyor")
 	_build_sounds()
 	_build_ability_visuals()
 	_build_atmosphere()
@@ -356,17 +361,18 @@ func _warmup() -> void:
 	var p0 := player.rotation
 	var c0 := cam.rotation
 	var front := cam.global_position - cam.global_transform.basis.z * 1.2
+	visible = true
 	_sparkle(front, Color("ffd36b"))
 	var tr := _make_trail()
 	add_child(tr)
 	tr.global_position = front
-	var steps := 12
+	# shader derlemeleri birçok kareye yayılır: her karede az sayıda yeni şey görünür
+	var steps := 24
 	for k in steps:
 		player.rotation.y = p0.y + TAU * k / steps
 		cam.rotation.x = [-0.15, 0.35, -0.5][k % 3]
 		tr.global_position = cam.global_position - cam.global_transform.basis.z * 1.2
 		boot_progress.emit(0.75 + 0.25 * k / steps, "Görüntü hazırlanıyor")
-		await get_tree().process_frame
 		await get_tree().process_frame
 	player.rotation = p0
 	cam.rotation = c0
