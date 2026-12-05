@@ -330,6 +330,7 @@ func _ready() -> void:
 		_say("Kaldığın yerden devam ediyorsun")
 	else:
 		tut_step = 0
+		_mess_vitrines()
 	_tut_show()
 	_build_soft_shadows()
 	milestone = _milestone_for(float(correct) / maxf(tasos.size(), 1.0))
@@ -5044,8 +5045,10 @@ func _build_interior_finish() -> void:
 ## Tasolar dükkâna eşit serpilmez: çoğu dağ gibi yığınlarda durur, bir kısmı yığınlardan etrafa saçılmıştır.
 ## Her taso "yere düşürülerek" yerleşir: altındaki yüksekliğe ve eğime oturur, böylece yığınlar gerçekten üst üstedir.
 const HEAP_COUNT := 12
-const HEAP_SHARE := 0.72
-const SPILL_SHARE := 0.18
+const HEAP_SHARE := 0.66
+const SPILL_SHARE := 0.16
+const SURFACE_SHARE := 0.1               # masaların, merdivenlerin, mobilyaların üstüne düşenler
+const VITRINE_MESS := 0.1                # vitrinlerde yanlış yuvalara tıkıştırılmış olanlar
 const HF_CELL := 0.03
 var heaps: Array = []                   # [{"p": Vector3, "n": int, "found": bool}]
 var heap_hf := {}                       # Vector3i(x, z, kat) -> o noktadaki en üst yüzey
@@ -5102,7 +5105,7 @@ func _drop_disc(x: float, z: float, lv: float) -> Transform3D:
 	var n := Vector3(-sx, 1.0, -sz).normalized()
 	var b := Basis(Quaternion(Vector3.UP, n)) * Basis(Vector3.UP, randf() * TAU)
 	# yığından düşen tasoların bir kısmı ters durur
-	if randf() < 0.2:
+	if randf() < 0.3:
 		b = b * Basis(Vector3.RIGHT, PI)
 	return Transform3D(b, Vector3(x, yb + TASO_H * 0.5 + 0.001, z))
 
@@ -5178,6 +5181,15 @@ func _chaos_layout(count: int, n_heaps: int) -> Array:
 				z = p.z
 				lv = _level_y(p)
 			out.append(_drop_disc(x, z, lv))
+	# mobilyaların, masaların, merdivenlerin üstüne düşenler
+	var surf := roundi(count * SURFACE_SHARE)
+	var guard := 0
+	while surf > 0 and guard < surf * 30:
+		guard += 1
+		var xf := _surface_drop()
+		if xf != Transform3D():
+			out.append(xf)
+			surf -= 1
 	while out.size() < count:
 		var p := _random_floor_pos()
 		out.append(_drop_disc(p.x, p.z, _level_y(p)))
@@ -5758,3 +5770,67 @@ func _close_results() -> void:
 	capture_grace = 0.8
 	if not touch_mode:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## Bir eşyanın ya da merdivenin üstünde rastgele bir nokta: ışınla yüzeyi bul, tasoyu eğimine göre oturt
+func _surface_drop() -> Transform3D:
+	var x := 0.0
+	var z := 0.0
+	var lv := 0.0
+	var top := 2.6
+	if randf() < 0.3:
+		top = MEZZ_Y + 0.6
+		# merdiven basamakları
+		x = (STAIR_X if randf() < 0.5 else -STAIR_X) + randf_range(-STAIR_W / 2.0 + 0.2, STAIR_W / 2.0 - 0.2)
+		z = randf_range(MEZZ_EDGE_Z + 0.3, STAIR_Z0 - 0.3)
+	elif not props_blocked.is_empty():
+		var e: Array = props_blocked[randi() % props_blocked.size()]
+		var r: Rect2 = e[0]
+		var inner := r.grow(-0.3)
+		if inner.size.x <= 0.0 or inner.size.y <= 0.0:
+			return Transform3D()
+		x = randf_range(inner.position.x, inner.end.x)
+		z = randf_range(inner.position.y, inner.end.y)
+		lv = float(e[1])
+		top = lv + 2.6
+	else:
+		return Transform3D()
+	var q := PhysicsRayQueryParameters3D.create(Vector3(x, top, z), Vector3(x, lv - 0.2, z))
+	q.collision_mask = 1
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		return Transform3D()
+	var hp: Vector3 = hit["position"]
+	var n: Vector3 = hit["normal"]
+	if n.y < 0.6 or hp.y < lv + 0.15:
+		return Transform3D()
+	var b := Basis(Quaternion(Vector3.UP, n)) * Basis(Vector3.UP, randf() * TAU)
+	if randf() < 0.3:
+		b = b * Basis(Vector3.RIGHT, PI)
+	return Transform3D(b, hp + n * (TASO_H * 0.5 + 0.002))
+
+
+## Yeni oyunda vitrinler de karışık: bazı tasolar yanlış vitrinlerin yanlış yuvalarına tıkıştırılmış (kırmızı halka)
+func _mess_vitrines() -> void:
+	var want := roundi(tasos.size() * VITRINE_MESS)
+	var cand: Array = range(tasos.size())
+	cand.shuffle()
+	var holes: Array = []
+	loading = true
+	for i in cand:
+		if want <= 0:
+			break
+		if not in_pile[i]:
+			continue
+		var g := randi() % ACTIVE_SETS
+		var n := randi() % NUMBERS_PER_SET
+		if slots[g][n] != -1 or (int(tasos[i]["grp"]) == g and int(tasos[i]["num"]) - 1 == n):
+			continue
+		holes.append(pile_xf[i].origin)
+		_take(i)
+		hand.erase(i)
+		_place(i, g, n)
+		want -= 1
+	loading = false
+	_settle(holes)
+	save_dirty = true
