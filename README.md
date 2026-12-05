@@ -15,7 +15,7 @@ Godot ile yapılan bir "kaostan düzene" toplu dizme oyunu. Oyuncu birinci şah�
   - Her vitrinde yan panolar, üst kapak, alt dolap, her sırada raf çıtası, cam ön yüz, LED şerit ve set renginde başlık var.
   - 10 sütun × 15 satır yuva.
 - **Canlılar:** Her sette 50 tür ve her türün 3 evrimi var (50 × 3 = 150). Numaralar Pokédex gibi sıralı: 1-2-3 ilk türün evrimleri. Türler setin konseptine uygun vücut planlarından üretiliyor: dört ayaklı, iki ayaklı, yılan, kuş, balık, böcek, ahtapot/denizanası/kalamar, hayalet, bitki, golem, yengeç/ıstakoz, balçık. Her planın alt formları var. Resimler `tools/gen_creatures.py` ile üretilip `assets/art/set_XX.jpg` atlaslarına yazılıyor.
-- **5100 benzersiz taso:** 34 set × 150 numara (50 tür × 3 evrim), her setin kendine ait belirgin bir rengi var. İki katın zeminine rastgele saçılmış.
+- **5100 benzersiz taso:** 34 set × 150 numara (50 tür × 3 evrim), her setin kendine ait belirgin bir rengi var. Tasolar dükkâna eşit serpilmez: çoğu dağ gibi yığınlarda durur (biri hep girişte), bir kısmı yığınlardan etrafa saçılmıştır, tasoların beşte biri ters düşmüştür. Yığından taso alınca üstündekiler boşalan yere çöker.
 - **Yuvalar:** Koyu ahşap panoda krem halkalar. Baktığın yuvanın etrafında sarı bir halka çıkar.
 - **Dizme:** Her taso her yuvaya konabilir, sırayı oyuncu kurar. Doğru sıra soldan sağa, yukarıdan aşağı 1-150.
   - Yanlış yerdeki taso kırmızı halkayla gösterilir.
@@ -33,6 +33,10 @@ Godot ile yapılan bir "kaostan düzene" toplu dizme oyunu. Oyuncu birinci şah�
 - **Ana ekran ve yükleme:** Oyun ana ekranla açılır (Devam Et / Yeni Oyun / Çıkış). Seçimden sonra modeller ve dokular arka planda yüklenir, dükkân perde arkasında kurulur ve shader'lar önceden derlenir; oyun hazır olunca açılır.
 - **Gün döngüsü ve dış mekân:** 20 dakikada bir gün geçer: sabah, öğle, akşamüstü turuncu ışık, kısa bir gece. Güneş huzmeleri pencerelerden yönünü değiştirerek düşer, içlerinde toz süzülür. Gece içerisi aydınlık kalır; dışarıda bina pencereleri ve sokak lambaları yanar. Sokakta ağaçlar, lambalar ve banklar var.
 - **Işık:** Windows'ta zemin ve cam yansır (ekran uzayı yansıma). Telefon ve web'de duvar diplerinde ve vitrin altlarında yumuşak gölge var.
+- **Yığınların altındaki notlar:** Her yığının altında eski dükkân sahibinin bir notu var (12 not). Yığın tamamen toplanınca kâğıt hafifçe parlar; tıklayınca okunur. Notlar bulunma sırasıyla bir hikâye anlatır; menüdeki "Notlar ve Başarımlar"dan yeniden okunur.
+- **Düzen arttıkça canlanan ses:** Başta müzik boş, yankılı bir salonda uzaktan çalan bir radyo gibi boğuktur; doğru dizilen taso arttıkça netleşir, yankı azalır ve dışarıdan sokak sesleri (kuşlar, uzak trafik) duyulmaya başlar.
+- **Dükkânın yeniden açılışı:** Son vitrin de dolunca kapıdaki tabela KAPALI'dan AÇIK'a döner, bütün vitrinlerden sırayla konfeti fışkırır ve bir değerlendirme ekranı çıkar: toplam süre, ilk seferde doğru yerleştirme oranı, en uzun seri, bulunan notlar, yetenek kullanımı.
+- **Yetenekleri kapatma ve başarımlar:** Ayarlar > "Yetenekleri aç / kapat" ile her yetenek tek tek kapatılabilir. Başarımlar: Çıplak Eller (hiç yetenek kullanmadan bitir), Usta Eller (taso başına ortalama 12 sn altında), Keskin Göz (yerleştirmelerin %95'i ilk seferde doğru), Seri Ustası (arka arkaya 50 doğru), Arşivci (bütün notlar).
 - **Yerleştirme ve fizik:** Taso elden uçarak yuvasına oturur, doğruysa parlar. Fırlatılan taso yerdeki tasolara çarpar, onları iter ve üst üste yığılabilir.
 
 ### İndir

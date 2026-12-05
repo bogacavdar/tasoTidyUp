@@ -320,6 +320,7 @@ func _ready() -> void:
 	_build_hud()
 	await _boot_step(0.58, "Sesler hazırlanıyor")
 	_build_sounds()
+	_setup_audio_buses()
 	_build_ability_visuals()
 	_build_atmosphere()
 	await _boot_step(0.65, "Kayıt yükleniyor")
@@ -333,6 +334,10 @@ func _ready() -> void:
 	_build_soft_shadows()
 	milestone = _milestone_for(float(correct) / maxf(tasos.size(), 1.0))
 	_build_menu(not data.is_empty())
+	_build_note_ui()
+	_build_notes()
+	_build_open_sign()
+	_set_open_sign(finished)
 	await _boot_step(0.72, "Işık ve gölgeler hazırlanıyor")
 	_update_order(0.0)
 	_rebuild_shafts()
@@ -1608,6 +1613,9 @@ func _spawn_tasos(data: Dictionary) -> void:
 				_grid_add(i)
 				pile_count += 1
 		# kayıtta olmayan (sonradan eklenen) setlerin tasoları
+		for e in data.get("heaps", []):
+			var ea: Array = e
+			heaps.append({"p": Vector3(float(ea[0]), float(ea[1]), float(ea[2])), "n": int(ea[3]), "found": int(ea[4]) == 1})
 		var have := {}
 		for t in tasos:
 			have[int(t["grp"])] = true
@@ -1617,11 +1625,13 @@ func _spawn_tasos(data: Dictionary) -> void:
 				for n in NUMBERS_PER_SET:
 					extra.append(Vector2i(g, n + 1))
 		extra.shuffle()
-		for p in extra:
+		# sonradan gelen set: yeni yığınlar halinde dükkâna dökülür
+		var lay := _chaos_layout(extra.size(), 2 * ceili(extra.size() / float(NUMBERS_PER_SET)))
+		for k in extra.size():
+			var p: Vector2i = extra[k]
 			var i := tasos.size()
 			tasos.append({"grp": p.x, "num": p.y})
-			var pos := _random_floor_pos()
-			pile_xf.append(Transform3D(Basis(Vector3.UP, randf() * TAU) * Basis(Vector3.RIGHT, randf_range(-0.12, 0.12)), pos))
+			pile_xf.append(lay[k])
 			in_pile.append(true)
 			paid.append(false)
 			_grid_add(i)
@@ -1632,13 +1642,12 @@ func _spawn_tasos(data: Dictionary) -> void:
 		for n in NUMBERS_PER_SET:
 			pairs.append(Vector2i(g, n + 1))
 	pairs.shuffle()
+	# Kaos: tasoların çoğu dağ gibi yığınlarda, bir kısmı yığınlardan etrafa saçılmış, kalanı her yerde
+	var lay := _chaos_layout(pairs.size(), HEAP_COUNT)
 	for i in pairs.size():
 		var p: Vector2i = pairs[i]
 		tasos.append({"grp": p.x, "num": p.y})
-		# İki katın zeminine tamamen rastgele saçılır; çakışmasın diye hafif yükseklik farkı
-		var pos := _random_floor_pos()
-		var b := Basis(Vector3.UP, randf() * TAU) * Basis(Vector3.RIGHT, randf_range(-0.12, 0.12))
-		pile_xf.append(Transform3D(b, pos))
+		pile_xf.append(lay[i])
 		in_pile.append(true)
 		paid.append(false)
 		_grid_add(i)
@@ -1947,7 +1956,7 @@ func _land_all() -> void:
 
 
 func _grab_count() -> int:
-	return AVUC_GRAB[_lvl("avuc")]
+	return AVUC_GRAB[_on("avuc")]
 
 
 func _cap() -> int:
@@ -2037,6 +2046,8 @@ func _process(delta: float) -> void:
 	_update_drag()
 	_update_guide(delta)
 	_update_order(delta)
+	_update_notes(delta)
+	_update_ambience()
 	for f in fans:
 		(f as Node3D).rotate_y(delta * 2.2)
 	_tut_update(delta)
@@ -2356,11 +2367,14 @@ func _on_use() -> void:
 			_grab(target["idx"])
 		"shelf":
 			_use_shelf(target["body"], target["point"])
+		"note":
+			_use_note(target["body"])
 
 
 func _grab(first: int) -> void:
 	var center := pile_xf[first].origin
 	var limit := mini(_cap(), hand.size() + _grab_count())
+	var holes: Array = [center]
 	_take(first)
 	if hand.size() < limit:
 		var near: Array = []
@@ -2378,7 +2392,9 @@ func _grab(first: int) -> void:
 		for i in near:
 			if hand.size() >= limit:
 				break
+			holes.append(pile_xf[i].origin)
 			_take(i)
+	_settle(holes)
 	sel = hand.size() - 1
 	_play(snd_pick)
 	_rebuild_hand()
@@ -2395,7 +2411,7 @@ func _use_shelf(body: Node, hp: Vector3) -> void:
 	var slot := _nearest_slot(shelf.to_local(hp))
 
 	# Otomatik Dizme: vitrinin boş bir yerine (ya da çerçevesine) tıklayınca o setin tasoları doğru yerine gider
-	if skills["oto"]["level"] > 0 and (slot == -1 or slots[g][slot] == -1):
+	if _on("oto") > 0 and (slot == -1 or slots[g][slot] == -1):
 		var keep: Array = []
 		var cnt := 0
 		for i in hand:
@@ -2408,6 +2424,7 @@ func _use_shelf(body: Node, hp: Vector3) -> void:
 				keep.append(i)
 		hand = keep
 		if cnt > 0:
+			magic_used = true
 			sel = clampi(sel, 0, maxi(hand.size() - 1, 0))
 			_rebuild_hand()
 			return
@@ -2455,6 +2472,10 @@ func _place(i: int, g: int, n: int, from: Variant = null, delay: float = 0.0, st
 	var smm: MultiMesh = shelf_mms[t["grp"]]
 	var to := _slot_xf(g, n)
 	var ok := _is_correct(g, n)
+	if not loading and streak_ok:
+		place_count += 1
+		if not ok:
+			wrong_count += 1
 	if loading:
 		smm.set_instance_transform(int(t["num"]) - 1, to)
 	else:
@@ -2473,6 +2494,9 @@ func _place(i: int, g: int, n: int, from: Variant = null, delay: float = 0.0, st
 				streak += 1
 				if streak == 5 or streak == 10:
 					_say("Seri %d! Puanlar artık x%d" % [streak, _streak_mult()])
+				best_streak = maxi(best_streak, streak)
+				if streak >= 50:
+					_unlock("seri")
 			coins += COIN_PLACE * _streak_mult()
 		# tür bonusu: aynı türün 3 evrimi de doğru yerdeyse
 		var sp := floori((int(t["num"]) - 1) / 3.0)
@@ -2663,7 +2687,12 @@ func _check_shelf(g: int) -> void:
 			else:
 				_say("%s vitrini yine tamam!" % SETS[g]["name"])
 	_update_title(g)
-	finished = not shelf_done.has(false)
+	var was := finished
+	finished = _all_done()
+	if finished and not was and not loading and booted:
+		_grand_opening()
+	elif not finished and was:
+		_set_open_sign(false)
 
 
 ## only_selected: Q yalnızca seçili tasoyu, Shift+Q hepsini fırlatır.
@@ -2751,6 +2780,9 @@ func _use_ability(key: String) -> void:
 	if _lvl(key) == 0:
 		_say("Önce gelişim ağacından aç (Tab)")
 		return
+	if ability_off.get(key, false):
+		_say("%s kapalı (Ayarlar > Yetenekler)" % String(skills[key]["name"]).split(" [")[0])
+		return
 	if cooldowns.has(key) and float(cooldowns[key]) > 0.0:
 		_say("%s hazır değil (%d sn)" % [skills[key]["name"], ceili(float(cooldowns[key]))])
 		return
@@ -2761,7 +2793,7 @@ func _use_ability(key: String) -> void:
 				_say("Elinde ya da baktığın yerde bir taso olmalı")
 				return
 			sezgi_grp = g
-			sezgi_time = SEZGI_SURE[_lvl("sezgi")]
+			sezgi_time = SEZGI_SURE[_on("sezgi")]
 			_refresh_glow()
 			cooldowns["sezgi"] = CD_SEZGI
 			_play(snd_magic, true)
@@ -2771,21 +2803,22 @@ func _use_ability(key: String) -> void:
 			if g == -1:
 				_say("Elinde ya da baktığın yerde bir taso olmalı")
 				return
-			var n := _gather(g, TOPLAMA_R[_lvl("toplama")])
+			var n := _gather(g, TOPLAMA_R[_on("toplama")])
 			cooldowns["toplama"] = CD_TOPLAMA
 			_play(snd_magic, true)
 			_say("Toplama: %d %s tasosu önüne geldi" % [n, SETS[g]["name"]])
 		"cevir":
 			_land_all()
-			var n := _flip_around(CEVIR_R[_lvl("cevir")])
+			var n := _flip_around(CEVIR_R[_on("cevir")])
 			cooldowns["cevir"] = CD_CEVIR
 			_play(snd_magic, true)
 			_say("Çevirme: %d ters taso düzeldi" % n)
 		"ayiklama":
-			var n := _sort_around(AYIKLAMA_R[_lvl("ayiklama")])
+			var n := _sort_around(AYIKLAMA_R[_on("ayiklama")])
 			cooldowns["ayiklama"] = CD_AYIKLAMA
 			_play(snd_magic, true)
 			_say("Ayıklama: %d taso setlerine göre yığıldı" % n)
+	magic_used = true
 
 
 func _on_floor_of_player(p: Vector3) -> bool:
@@ -2806,6 +2839,9 @@ func _gather(g: int, r: float) -> int:
 			var o := pile_xf[i].origin
 			if _on_floor_of_player(o) and Vector2(o.x - pp.x, o.z - pp.z).length() <= r:
 				list.append(i)
+	var holes: Array = []
+	for i in list:
+		holes.append(pile_xf[i].origin)
 	for k in list.size():
 		var i: int = list[k]
 		var col := k % 3
@@ -2813,6 +2849,7 @@ func _gather(g: int, r: float) -> int:
 		var h := floori(k / 9.0)
 		var pos := base + Vector3((col - 1) * 0.28, BASE_Y + h * TASO_H * 1.05, (row - 1) * 0.28)
 		_move_pile(i, Transform3D(Basis(Vector3.UP, randf() * 0.3), pos))
+	_settle(holes)
 	_refresh_glow()
 	return list.size()
 
@@ -2833,6 +2870,10 @@ func _sort_around(r: float) -> int:
 	var keys := groups.keys()
 	keys.sort()
 	var total := 0
+	var holes: Array = []
+	for g in keys:
+		for i in groups[g]:
+			holes.append(pile_xf[i].origin)
 	for k in keys.size():
 		var ang := TAU * k / keys.size()
 		var c := Vector3(pp.x + cos(ang) * 1.6, pp.y - 0.9, pp.z + sin(ang) * 1.6)
@@ -2844,6 +2885,7 @@ func _sort_around(r: float) -> int:
 			var pos := c + off + Vector3(0, BASE_Y + floori(j / 4.0) * TASO_H * 1.05, 0)
 			_move_pile(i, Transform3D(Basis(), pos))
 			total += 1
+	_settle(holes)
 	_refresh_glow()
 	return total
 
@@ -2864,7 +2906,7 @@ func _flip_around(r: float) -> int:
 
 ## Numara Rehberi: bakılan vitrinin boş yuvalarında soluk numaralar
 func _update_guide(delta: float) -> void:
-	var lv := _lvl("rehber")
+	var lv := _on("rehber")
 	var g := -1
 	if lv > 0 and target.get("kind", "") == "shelf":
 		var body: Node = target["body"]
@@ -2901,6 +2943,7 @@ func _update_guide(delta: float) -> void:
 		var show: bool = slots[g][n] == -1 and (lv >= 2 or n % SLOT_COLS == 0)
 		lb.visible = show
 		if show:
+			magic_used = true
 			var xf := _slot_xf(g, n)
 			lb.global_transform = Transform3D(xf.basis * Basis(Vector3.RIGHT, -PI / 2), xf.origin + xf.basis.y * 0.01)
 			lb.text = str(n + 1)
@@ -2973,7 +3016,7 @@ func _build_ability_visuals() -> void:
 func _update_compass() -> void:
 	compass_ring.visible = false
 	compass_beam.visible = false
-	if _lvl("pusula") == 0 or hand.is_empty():
+	if _on("pusula") == 0 or hand.is_empty():
 		return
 	var t: Dictionary = tasos[hand[sel]]
 	var g: int = t["grp"]
@@ -2985,6 +3028,7 @@ func _update_compass() -> void:
 	compass_ring.visible = true
 	compass_beam.global_position = shelf.global_position + shelf.global_transform.basis.z * 0.6 + Vector3(0, BOARD_Y + 3.0, 0)
 	compass_beam.visible = true
+	magic_used = true
 
 
 func _say(s: String) -> void:
@@ -3196,6 +3240,9 @@ func _write_save() -> void:
 		"bonus": set_bonus_paid, "species": species_paid, "tut": tut_step, "hand": hand, "sel": sel,
 		"player": [snappedf(pp.x, 0.01), snappedf(pp.y, 0.01), snappedf(pp.z, 0.01), snappedf(player.rotation.y, 0.001), snappedf(cam.rotation.x, 0.001)],
 		"tasos": list, "slots": slot_list,
+		"heaps": heaps.map(func(h): return [snappedf(h["p"].x, 0.01), snappedf(h["p"].y, 0.01), snappedf(h["p"].z, 0.01), h["n"], 1 if h["found"] else 0]),
+		"notes": notes_found, "achv": achv,
+		"stats": [place_count, wrong_count, best_streak, 1 if magic_used else 0],
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f == null:
@@ -3227,6 +3274,14 @@ func _apply_save(d: Dictionary) -> void:
 		for k in mini(int(sk_levels.get(key, 0)), refund[key].size()):
 			coins += int(refund[key][k])
 	tut_step = int(d.get("tut", -1))
+	notes_found = d.get("notes", [])
+	achv = d.get("achv", {})
+	var st: Array = d.get("stats", [])
+	if st.size() == 4:
+		place_count = int(st[0])
+		wrong_count = int(st[1])
+		best_streak = int(st[2])
+		magic_used = int(st[3]) == 1
 	var bonus: Array = d.get("bonus", [])
 	for g in mini(bonus.size(), set_count):
 		set_bonus_paid[g] = bool(bonus[g])
@@ -3266,6 +3321,8 @@ func _load_settings() -> void:
 			sfx_vol = float(d.get("sfx", sfx_vol))
 			render_scale = float(d.get("scale", render_scale))
 			adv_light = bool(d.get("adv2", adv_light))
+			for key in d.get("off", []):
+				ability_off[String(key)] = true
 	_apply_volumes()
 	get_viewport().scaling_3d_scale = render_scale
 
@@ -3273,7 +3330,7 @@ func _load_settings() -> void:
 func _save_settings() -> void:
 	var f := FileAccess.open(SETTINGS_PATH, FileAccess.WRITE)
 	if f != null:
-		f.store_string(JSON.stringify({"mouse": mouse_sens, "touch": touch_sens, "volume": volume, "music": music_vol, "sfx": sfx_vol, "scale": render_scale, "adv2": adv_light}))
+		f.store_string(JSON.stringify({"mouse": mouse_sens, "touch": touch_sens, "volume": volume, "music": music_vol, "sfx": sfx_vol, "scale": render_scale, "adv2": adv_light, "off": ability_off.keys().filter(func(k): return ability_off[k])}))
 		f.close()
 
 
@@ -3344,6 +3401,7 @@ func _build_menu(has_save: bool) -> void:
 	btn_new.pressed.connect(_on_new_game)
 	_menu_button(box, "Gelişim Ağacı").pressed.connect(_open_tree_from_menu)
 	_menu_button(box, "Albüm").pressed.connect(_open_album_from_menu)
+	_menu_button(box, "Notlar ve Başarımlar").pressed.connect(_open_notes_menu)
 	_menu_button(box, "Ayarlar").pressed.connect(_on_settings_pressed)
 	if not OS.has_feature("web"):
 		_menu_button(box, "Çıkış").pressed.connect(_on_quit_pressed)
@@ -3365,10 +3423,13 @@ func _build_menu(has_save: bool) -> void:
 	if hi_gfx:
 		var gb := _menu_button(sbox, "Gelişmiş ışık: " + ("Açık" if adv_light else "Kapalı"))
 		gb.pressed.connect(_on_adv_toggle.bind(gb))
+	_menu_button(sbox, "Yetenekleri aç / kapat").pressed.connect(_open_abil)
 	_menu_button(sbox, "Rehberi baştan göster").pressed.connect(_on_tutorial_restart)
 	_menu_button(sbox, "Geri").pressed.connect(_on_settings_back)
 	_build_tree()
 	_build_album()
+	_build_abil_menu()
+	_build_notes_menu()
 	menu_layer.visible = false
 
 
@@ -3530,6 +3591,8 @@ func _open_menu() -> void:
 	menu_settings.visible = false
 	menu_tree.visible = false
 	menu_album.visible = false
+	menu_abil.visible = false
+	menu_notes.visible = false
 	new_confirm = false
 	btn_new.text = "Yeni Oyun"
 	btn_save.text = "Kaydet"
@@ -3537,7 +3600,7 @@ func _open_menu() -> void:
 	if started:
 		btn_continue.text = "Devam Et"
 	var s := int(elapsed)
-	menu_stats.text = "Doğru dizilen: %d / %d     Puan: %d     Süre: %02d:%02d:%02d" % [correct, tasos.size(), coins, floori(s / 3600.0), floori(s / 60.0) % 60, s % 60]
+	menu_stats.text = "Doğru dizilen: %d / %d     Puan: %d     Notlar: %d / %d     Süre: %02d:%02d:%02d" % [correct, tasos.size(), coins, notes_found.size(), NOTES.size(), floori(s / 3600.0), floori(s / 60.0) % 60, s % 60]
 	get_tree().paused = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if started and save_dirty:
@@ -3809,6 +3872,8 @@ func _update_hud() -> void:
 			if n != -1:
 				slot_txt = "   boş yuva" if slots[g][n] == -1 else "   " + _taso_name(slots[g][n])
 			hud_info.text = "%s vitrini%s" % [SETS[g]["name"], slot_txt]
+		"note":
+			hud_info.text = "Eski bir not  (tıkla, oku)" if _heap_left(target["body"].get_meta("heap")) == 0 else "Yığının altında bir kâğıt"
 		_:
 			hud_info.text = ""
 
@@ -3840,12 +3905,7 @@ func _update_hud() -> void:
 	hud_skills.text = "\n".join(lines)
 
 	hud_msg.text = message if message_time > 0.0 else ""
-	if finished:
-		hud_center.text = "TÜM VİTRİNLER TAMAM!\nSüre %02d:%02d  •  Yeni oyun için menüyü aç" % [floori(s / 60.0), s % 60]
-	elif false:
-		pass
-	else:
-		hud_center.text = ""
+	hud_center.text = ""
 
 
 # ---------------- Dükkân dönüşümü ----------------
@@ -4000,6 +4060,7 @@ func _update_order(delta: float) -> void:
 			mote_mat.albedo_color.a = lerpf(0.9, 0.25, e) * _shaft_day()
 		dust_mat.albedo_color.a = lerpf(0.65, 0.05, e)
 		dirt_mat.albedo_color.a = lerpf(0.75, 0.0, e)
+		_apply_audio_order(e)
 	_update_lamps(delta, p)
 	_update_day(delta)
 	var m := _milestone_for(p)
@@ -4977,3 +5038,723 @@ func _build_interior_finish() -> void:
 	var rug2: StandardMaterial3D = rug.duplicate()
 	rug2.albedo_color = Color(0.16, 0.22, 0.3)
 	_mesh_box(self, Vector3(4.0, 0.012, 7.0), Vector3(0, 0.006, hd - 6.5), rug2)
+
+
+# ---------------- Kaos: yığınlar ----------------
+## Tasolar dükkâna eşit serpilmez: çoğu dağ gibi yığınlarda durur, bir kısmı yığınlardan etrafa saçılmıştır.
+## Her taso "yere düşürülerek" yerleşir: altındaki yüksekliğe ve eğime oturur, böylece yığınlar gerçekten üst üstedir.
+const HEAP_COUNT := 12
+const HEAP_SHARE := 0.72
+const SPILL_SHARE := 0.18
+const HF_CELL := 0.03
+var heaps: Array = []                   # [{"p": Vector3, "n": int, "found": bool}]
+var heap_hf := {}                       # Vector3i(x, z, kat) -> o noktadaki en üst yüzey
+var note_nodes := {}                    # yığın indeksi -> not kâğıdı (StaticBody3D)
+var note_mat: StandardMaterial3D
+var note_timer := 0.0
+
+
+func _level_y(p: Vector3) -> float:
+	return MEZZ_Y if p.y > MEZZ_Y - 1.0 else 0.0
+
+
+func _spot_ok(x: float, z: float, lv: float) -> bool:
+	var hw := ROOM_W / 2.0 - WALL_MARGIN
+	var hd := ROOM_D / 2.0 - WALL_MARGIN
+	if absf(x) > hw or absf(z) > hd:
+		return false
+	var p := Vector3(x, lv + BASE_Y, z)
+	if lv > 1.0:
+		return z < MEZZ_EDGE_Z - 0.4 and not _props_hit(p)
+	return not _floor_blocked(p)
+
+
+func _hf_get(x: float, z: float, lv: float) -> float:
+	var k := Vector3i(floori(x / HF_CELL), floori(z / HF_CELL), 1 if lv > 1.0 else 0)
+	return heap_hf.get(k, lv + BASE_Y - TASO_H * 0.5)
+
+
+## Tasoyu (x, z) noktasına bırak: altındaki tasolara/zemine eğimiyle oturur
+func _drop_disc(x: float, z: float, lv: float) -> Transform3D:
+	var s := 0.065
+	var sx := clampf((_hf_get(x + s, z, lv) - _hf_get(x - s, z, lv)) / (2.0 * s), -0.75, 0.75)
+	var sz := clampf((_hf_get(x, z + s, lv) - _hf_get(x, z - s, lv)) / (2.0 * s), -0.75, 0.75)
+	var yb := -INF
+	var pts: Array = [Vector2.ZERO]
+	for k in 6:
+		pts.append(Vector2(cos(TAU * k / 6.0), sin(TAU * k / 6.0)) * 0.04)
+	for k in 10:
+		pts.append(Vector2(cos(TAU * k / 10.0 + 0.3), sin(TAU * k / 10.0 + 0.3)) * 0.075)
+	for q in pts:
+		var v: Vector2 = q
+		yb = maxf(yb, _hf_get(x + v.x, z + v.y, lv) - sx * v.x - sz * v.y)
+	var r := ceili(TASO_R / HF_CELL)
+	var c := Vector2i(floori(x / HF_CELL), floori(z / HF_CELL))
+	var li := 1 if lv > 1.0 else 0
+	for i in range(-r, r + 1):
+		for j in range(-r, r + 1):
+			var cx := (c.x + i + 0.5) * HF_CELL - x
+			var cz := (c.y + j + 0.5) * HF_CELL - z
+			if cx * cx + cz * cz > TASO_R * TASO_R:
+				continue
+			var key := Vector3i(c.x + i, c.y + j, li)
+			heap_hf[key] = maxf(float(heap_hf.get(key, lv + BASE_Y - TASO_H * 0.5)), yb + sx * cx + sz * cz + TASO_H)
+	var n := Vector3(-sx, 1.0, -sz).normalized()
+	var b := Basis(Quaternion(Vector3.UP, n)) * Basis(Vector3.UP, randf() * TAU)
+	# yığından düşen tasoların bir kısmı ters durur
+	if randf() < 0.2:
+		b = b * Basis(Vector3.RIGHT, PI)
+	return Transform3D(b, Vector3(x, yb + TASO_H * 0.5 + 0.001, z))
+
+
+func _chaos_layout(count: int, n_heaps: int) -> Array:
+	var sites: Array = []
+	var tries := 0
+	# ilk izlenim: kapıdan girer girmez önünde büyük bir yığın
+	if heaps.is_empty():
+		for t in 40:
+			var x := randf_range(-6.0, 6.0)
+			var z := randf_range(13.0, 17.5)
+			if _spot_ok(x, z, 0.0) and _spot_ok(x + 0.8, z, 0.0) and _spot_ok(x - 0.8, z, 0.0):
+				sites.append(Vector3(x, 0.0, z))
+				break
+	while sites.size() < n_heaps and tries < 800:
+		tries += 1
+		var p := _random_floor_pos()
+		var lv := _level_y(p)
+		var ok := _spot_ok(p.x, p.z, lv)
+		for a in 8:
+			var d := Vector2(cos(TAU * a / 8.0), sin(TAU * a / 8.0)) * 0.8
+			if not _spot_ok(p.x + d.x, p.z + d.y, lv):
+				ok = false
+		for e in heaps:
+			if (e["p"] as Vector3).distance_to(p) < 6.0:
+				ok = false
+		for q in sites:
+			if (q as Vector3).distance_to(p) < 6.0:
+				ok = false
+		if ok:
+			sites.append(Vector3(p.x, lv, p.z))
+	var out: Array = []
+	if not sites.is_empty():
+		var w: Array = []
+		var wsum := 0.0
+		for q in sites:
+			# birkaç dev yığın, çoğu orta boy
+			var x := 0.3 + pow(randf(), 3.0) * 6.0
+			if heaps.is_empty() and w.is_empty():
+				x = 5.0
+			w.append(x)
+			wsum += x
+		var n_heap := roundi(count * HEAP_SHARE)
+		var left := n_heap
+		for k in sites.size():
+			var c := left if k == sites.size() - 1 else mini(roundi(n_heap * float(w[k]) / wsum), left)
+			left -= c
+			heaps.append({"p": sites[k], "n": c, "found": false})
+			var s: Vector3 = sites[k]
+			var sig := 0.07 + 0.02 * sqrt(float(c))
+			for m in c:
+				var x := s.x
+				var z := s.z
+				for t in 6:
+					x = s.x + randfn(0.0, sig)
+					z = s.z + randfn(0.0, sig)
+					if _spot_ok(x, z, s.y):
+						break
+					x = s.x
+					z = s.z
+				out.append(_drop_disc(x, z, s.y))
+		for m in roundi(count * SPILL_SHARE):
+			var s: Vector3 = sites[randi() % sites.size()]
+			var a := randf() * TAU
+			var d := 0.5 + pow(randf(), 1.6) * 3.8
+			var x := s.x + cos(a) * d + randfn(0.0, 0.12)
+			var z := s.z + sin(a) * d + randfn(0.0, 0.12)
+			var lv := s.y
+			if not _spot_ok(x, z, lv):
+				var p := _random_floor_pos()
+				x = p.x
+				z = p.z
+				lv = _level_y(p)
+			out.append(_drop_disc(x, z, lv))
+	while out.size() < count:
+		var p := _random_floor_pos()
+		out.append(_drop_disc(p.x, p.z, _level_y(p)))
+	# yığın sırası karışsın: aynı setin tasoları bir arada durmasın
+	var order: Array = range(count)
+	order.shuffle()
+	var res: Array = []
+	for k in order:
+		res.append(out[k])
+	return res
+
+
+func _pile_near(p: Vector3, r: float) -> Array:
+	var out: Array = []
+	var c0 := _cell(p)
+	var cr := ceili(r / CELL)
+	for dx in range(-cr, cr + 1):
+		for dz in range(-cr, cr + 1):
+			var key := c0 + Vector2i(dx, dz)
+			if grid.has(key):
+				for i in grid[key]:
+					var o := pile_xf[i].origin
+					if Vector2(o.x - p.x, o.z - p.z).length() <= r and absf(o.y - p.y) < 1.0:
+						out.append(i)
+	return out
+
+
+## Yığından taso alınınca üstündekiler havada kalmasın: boşalan yere doğru çöker
+func _settle(holes: Array) -> void:
+	var queue := holes.duplicate()
+	var guard := 0
+	while not queue.is_empty() and guard < 600:
+		guard += 1
+		var h: Vector3 = queue.pop_back()
+		for j in _pile_near(h, TASO_R * 1.9):
+			var o := pile_xf[j].origin
+			if o.y <= h.y + 0.002 or o.y - h.y > 0.09:
+				continue
+			var sup := h.y
+			for k in _pile_near(o, TASO_R * 1.7):
+				if k == j:
+					continue
+				var ok := pile_xf[k].origin
+				if ok.y < o.y - 0.002:
+					sup = maxf(sup, ok.y + TASO_H)
+			if o.y - sup > 0.004:
+				var nxf := pile_xf[j]
+				nxf.origin.y = sup
+				_move_pile(j, nxf)
+				queue.append(o)
+
+
+# ---------------- Yığınların altındaki notlar ----------------
+const NOTES := [
+	"Bu dükkânı yıllar önce açtım. İlk gün tek bir müşteri geldi: cebinde üç tasoyla bir çocuk. Takas etmek istedi, ben de vitrine bakmasına izin verdim. Bir saat kaldı. O gün anladım: burası satış yeri değil, toplanma yeri olacak.\n\n— S.",
+	"Her setin 150 tasosu var, her türün üç evrimi. Çocuklara hep aynı şeyi söylerim: önce türü bul, sonra küçükten büyüğe diz. Üçü yan yana gelince vitrin başka türlü parlar.\n\n— S.",
+	"Bugün Kor Vadisi'nin son tasosu geldi. Mahallenin bütün çocukları kapının önündeydi. Vitrini kapattığımda biri ağladı, biri alkışladı. Ben ikisini de yaptım.\n\n— S.",
+	"Kirayı bu ay da ödedim ama zor oldu. Artık kimse taso biriktirmiyor diyorlar. Yanlış. Biriktiriyorlar, sadece söylemiyorlar.\n\n— S.",
+	"Merdivenin dibinde eski bir zarf buldum. İçinde yarım bir Derin Su seti ve bir not: \"Selim Abi, eksiklerini sen tamamla.\" Kimin yazdığını hatırlamıyorum. Tamamladım.\n\n— S.",
+	"Ters düşen taso kötü şans getirmez. Sadece yüzünü sana göstermeye hazır değildir. Çevir, bak, yerine koy.\n\n— S.",
+	"Dükkânı kapatmaya karar verdim. Vitrinleri boşaltmaya elim varmıyor. Tasoları indireceğim, bir gün biri gelir de yerlerine koyar diye.\n\n— S.",
+	"Vitrinleri boşaltırken raf devrildi. Her şey yere saçıldı; yüzlercesi, binlercesi. Toplamaya gücüm yetmedi. Işıkları söndürüp kapıyı çektim.\n\n— S.",
+	"Bu notu okuyorsan dükkâna girmişsin demektir. Kızma bu dağınıklığa. Her biri bir çocuğun cebinden çıktı, her biri bir takasın hikâyesi.\n\n— S.",
+	"Gece Rüzgârı setini ben hiç tamamlayamadım. Bir tanesi hep eksikti. Belki sende vardır. Belki şu yığının altındadır.\n\n— S.",
+	"Lambalar bozuk, biliyorum. Ama vitrinler doldukça dükkân kendiliğinden aydınlanır. Ben öyle olduğuna inanırım.\n\n— S.",
+	"Son vitrin de dolduğunda tabelayı çevir: AÇIK. Kapıyı ardına kadar aç. Bu dükkân bir gün yine çocuk sesiyle dolsun. Teşekkürler.\n\n— Selim",
+]
+var notes_found: Array = []             # okunma sırasına göre not numaraları
+var note_layer: CanvasLayer
+var note_label: Label
+var note_title: Label
+
+
+func _build_notes() -> void:
+	note_mat = StandardMaterial3D.new()
+	note_mat.albedo_color = Color("efe4c6")
+	note_mat.roughness = 0.9
+	note_mat.emission_enabled = true
+	note_mat.emission = Color(1.0, 0.85, 0.5)
+	note_mat.emission_energy_multiplier = 0.0
+	var left := NOTES.size() - notes_found.size()
+	for h in heaps.size():
+		if left <= 0:
+			break
+		if not heaps[h]["found"]:
+			_make_note(h)
+			left -= 1
+
+
+func _make_note(h: int) -> void:
+	var p: Vector3 = heaps[h]["p"]
+	var body := StaticBody3D.new()
+	body.collision_layer = 16           # oyuncu ve uçan tasolar çarpmaz, yalnızca bakış ışını görür
+	body.collision_mask = 0
+	body.set_meta("kind", "note")
+	body.set_meta("heap", h)
+	var cs := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = Vector3(0.26, 0.03, 0.19)
+	cs.shape = bs
+	body.add_child(cs)
+	var mi := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(0.24, 0.17)
+	mi.mesh = pm
+	mi.material_override = note_mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.add_child(mi)
+	# kâğıdın üstünde el yazısı gibi soluk satırlar
+	var lb := Label3D.new()
+	lb.text = "~~~~~~~~\n~~~~~~\n~~~~~~~\n— S."
+	lb.font_size = 32
+	lb.pixel_size = 0.0018
+	lb.modulate = Color(0.25, 0.2, 0.35, 0.7)
+	lb.outline_size = 0
+	lb.rotation.x = -PI / 2
+	lb.position.y = 0.002
+	body.add_child(lb)
+	add_child(body)
+	body.global_transform = Transform3D(Basis(Vector3.UP, randf() * TAU), p + Vector3(0, BASE_Y - TASO_H * 0.5 + 0.0015, 0))
+	note_nodes[h] = body
+
+
+## Üstünde kaç taso kaldı?
+func _heap_left(h: int) -> int:
+	var p: Vector3 = heaps[h]["p"]
+	var n := 0
+	for i in _pile_near(p + Vector3(0, BASE_Y, 0), 0.32):
+		if absf(pile_xf[i].origin.y - p.y) < 0.6:
+			n += 1
+	return n
+
+
+func _update_notes(delta: float) -> void:
+	if note_mat == null:
+		return
+	note_timer -= delta
+	var any_ready := false
+	if note_timer <= 0.0:
+		note_timer = 0.5
+		for h in note_nodes:
+			var nb: Node3D = note_nodes[h]
+			nb.set_meta("ready", _heap_left(h) == 0)
+	for h in note_nodes:
+		if (note_nodes[h] as Node3D).get_meta("ready", false):
+			any_ready = true
+	note_mat.emission_energy_multiplier = (0.25 + 0.2 * sin(anim * 3.0)) if any_ready else 0.0
+
+
+func _use_note(body: Node) -> void:
+	var h: int = body.get_meta("heap")
+	if _heap_left(h) > 0:
+		_say("Altında bir kâğıt var ama üstünde hâlâ tasolar duruyor")
+		return
+	heaps[h]["found"] = true
+	note_nodes.erase(h)
+	body.queue_free()
+	if notes_found.size() >= NOTES.size():
+		_say("Boş bir kâğıt: notların hepsini zaten okudun")
+		return
+	var idx := notes_found.size()
+	notes_found.append(idx)
+	save_dirty = true
+	_play(snd_buy, true)
+	_show_note(idx)
+	if notes_found.size() == NOTES.size():
+		_unlock("arsivci")
+
+
+func _build_note_ui() -> void:
+	note_layer = CanvasLayer.new()
+	note_layer.layer = 12
+	note_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	note_layer.visible = false
+	add_child(note_layer)
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.015, 0.01, 0.6)
+	dim.size = Vector2(1600, 900)
+	note_layer.add_child(dim)
+	var paper := Panel.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color("efe4c6")
+	sb.border_color = Color("8a6a43")
+	sb.set_border_width_all(3)
+	sb.set_corner_radius_all(6)
+	sb.shadow_color = Color(0, 0, 0, 0.5)
+	sb.shadow_size = 18
+	paper.add_theme_stylebox_override("panel", sb)
+	paper.position = Vector2(440, 170)
+	paper.size = Vector2(720, 520)
+	note_layer.add_child(paper)
+	note_title = Label.new()
+	note_title.position = Vector2(40, 26)
+	note_title.size = Vector2(640, 40)
+	note_title.add_theme_font_size_override("font_size", 22)
+	note_title.add_theme_color_override("font_color", Color("7a5530"))
+	paper.add_child(note_title)
+	note_label = Label.new()
+	note_label.position = Vector2(40, 80)
+	note_label.size = Vector2(640, 360)
+	note_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note_label.add_theme_font_size_override("font_size", 24)
+	note_label.add_theme_color_override("font_color", Color("3a2a1c"))
+	paper.add_child(note_label)
+	var b := _menu_button(paper, "Kapat")
+	b.position = Vector2(230, 450)
+	b.custom_minimum_size = Vector2(260, 50)
+	b.size = Vector2(260, 50)
+	b.pressed.connect(_close_note)
+
+
+func _show_note(idx: int) -> void:
+	note_title.text = "Eski dükkân sahibinin notu  •  %d / %d" % [notes_found.size(), NOTES.size()]
+	note_label.text = NOTES[idx]
+	note_layer.visible = true
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _close_note() -> void:
+	note_layer.visible = false
+	get_tree().paused = false
+	capture_grace = 0.8
+	if not touch_mode:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+# ---------------- Ses: düzen arttıkça dükkân canlanır ----------------
+## Başta müzik boş, yankılı bir salonda uzaktan çalan bir radyo gibi boğuk; vitrinler doldukça netleşir,
+## yankı azalır ve dışarıdan sokak sesleri (kuşlar, uzaktan trafik) duyulmaya başlar.
+var music_lp: AudioEffectLowPassFilter
+var music_rev: AudioEffectReverb
+var sfx_rev: AudioEffectReverb
+var amb: AudioStreamPlayer
+var amb_level := 0.0
+
+
+func _bus(bus_name: String) -> int:
+	var idx := AudioServer.get_bus_index(bus_name)
+	if idx == -1:
+		idx = AudioServer.bus_count
+		AudioServer.add_bus(idx)
+		AudioServer.set_bus_name(idx, bus_name)
+		AudioServer.set_bus_send(idx, "Master")
+	return idx
+
+
+func _setup_audio_buses() -> void:
+	var mb := _bus("Muzik")
+	if AudioServer.get_bus_effect_count(mb) == 0:
+		AudioServer.add_bus_effect(mb, AudioEffectLowPassFilter.new())
+		AudioServer.add_bus_effect(mb, AudioEffectReverb.new())
+	music_lp = AudioServer.get_bus_effect(mb, 0)
+	music_rev = AudioServer.get_bus_effect(mb, 1)
+	music_rev.dry = 0.85
+	music_rev.damping = 0.6
+	var sb := _bus("Efekt")
+	if AudioServer.get_bus_effect_count(sb) == 0:
+		AudioServer.add_bus_effect(sb, AudioEffectReverb.new())
+	sfx_rev = AudioServer.get_bus_effect(sb, 0)
+	sfx_rev.dry = 1.0
+	sfx_rev.damping = 0.5
+	music.bus = "Muzik"
+	sfx.bus = "Efekt"
+	foot.bus = "Efekt"
+	amb = AudioStreamPlayer.new()
+	amb.stream = _make_ambience()
+	amb.volume_db = -60.0
+	add_child(amb)
+	amb.play()
+	_apply_audio_order(0.0)
+
+
+func _apply_audio_order(e: float) -> void:
+	if music_lp == null:
+		return
+	music_lp.cutoff_hz = 700.0 * pow(28.0, e)
+	music_rev.wet = lerpf(0.34, 0.05, e)
+	music_rev.room_size = lerpf(0.9, 0.4, e)
+	sfx_rev.wet = lerpf(0.3, 0.04, e)
+	sfx_rev.room_size = lerpf(0.85, 0.35, e)
+	amb_level = e
+
+
+func _update_ambience() -> void:
+	if amb == null:
+		return
+	var lin := lerpf(0.02, 0.55, amb_level) * (0.35 + 0.65 * day_f) * sfx_vol
+	amb.volume_db = linear_to_db(maxf(lin, 0.0001)) - 6.0
+
+
+## Kodda sentezlenen 8 sn'lik döngü: uzak trafik uğultusu + ara sıra kuş cıvıltısı
+func _make_ambience() -> AudioStreamWAV:
+	var rate := 16000
+	var count := rate * 8
+	var fade := rate / 2
+	var buf := PackedFloat32Array()
+	buf.resize(count + fade)
+	var y1 := 0.0
+	var y2 := 0.0
+	for i in count + fade:
+		y1 += 0.02 * (randf_range(-1.0, 1.0) - y1)
+		y2 += 0.05 * (y1 - y2)
+		var t := float(i) / rate
+		buf[i] = y2 * 9.0 * (0.8 + 0.2 * sin(TAU * t / 8.0))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for c in 9:
+		var start := rng.randi_range(fade, count - rate)
+		var notes := rng.randi_range(2, 4)
+		var f0 := rng.randf_range(2600.0, 4200.0)
+		for nn in notes:
+			var s0 := start + nn * int(rate * rng.randf_range(0.09, 0.14))
+			var dur := int(rate * rng.randf_range(0.05, 0.09))
+			var ph := 0.0
+			for k in dur:
+				var u := float(k) / dur
+				var f := f0 * (1.0 + 0.35 * u) + 300.0 * sin(TAU * u * 3.0)
+				ph += TAU * f / rate
+				if s0 + k < count:
+					buf[s0 + k] += sin(ph) * sin(PI * u) * 0.12
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i in count:
+		var v := buf[i]
+		if i < fade:
+			var a := float(i) / fade
+			v = buf[i] * a + buf[count + i] * (1.0 - a)
+		data.encode_s16(i * 2, int(clampf(v, -1.0, 1.0) * 30000.0))
+	var w := AudioStreamWAV.new()
+	w.format = AudioStreamWAV.FORMAT_16_BITS
+	w.mix_rate = rate
+	w.data = data
+	w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	w.loop_begin = 0
+	w.loop_end = count
+	return w
+
+
+# ---------------- Yeteneklerin açılıp kapanması, başarımlar ----------------
+const MAGIC := ["sezgi", "pusula", "rehber", "toplama", "oto", "ayiklama", "cevir"]
+const TOGGLES := ["avuc", "sezgi", "pusula", "rehber", "toplama", "oto", "ayiklama", "cevir"]
+const ACHV := [
+	["yeteneksiz", "Çıplak Eller", "Hiçbir yetenek kullanmadan bütün vitrinleri doldur"],
+	["usta", "Usta Eller", "Bütün vitrinleri taso başına ortalama 12 saniyenin altında doldur"],
+	["keskin", "Keskin Göz", "Yerleştirmelerin en az %95'i ilk seferde doğru olsun"],
+	["seri", "Seri Ustası", "Arka arkaya 50 tasoyu doğru yere koy"],
+	["arsivci", "Arşivci", "Yığınların altındaki bütün notları bul"],
+]
+var ability_off := {}                   # kapalı yetenekler (ayarlarda saklanır)
+var magic_used := false
+var place_count := 0
+var wrong_count := 0
+var best_streak := 0
+var achv := {}
+var menu_abil: Control
+var abil_buttons := {}
+var menu_notes: Control
+var notes_list: VBoxContainer
+var end_layer: CanvasLayer
+var end_body: Label
+var open_sign: Label3D
+var open_light: OmniLight3D
+
+
+func _on(key: String) -> int:
+	return 0 if ability_off.get(key, false) else _lvl(key)
+
+
+func _unlock(key: String) -> void:
+	if achv.get(key, false):
+		return
+	achv[key] = true
+	save_dirty = true
+	for a in ACHV:
+		if a[0] == key:
+			_say("Başarım: %s!" % a[1])
+			_play(snd_buy, true)
+
+
+func _all_done() -> bool:
+	for g in ACTIVE_SETS:
+		if not shelf_done[g]:
+			return false
+	return true
+
+
+func _build_abil_menu() -> void:
+	menu_abil = Control.new()
+	menu_abil.size = Vector2(1600, 900)
+	menu_abil.visible = false
+	menu_layer.add_child(menu_abil)
+	var box := _menu_box(menu_abil)
+	box.position.y = 40
+	box.add_theme_constant_override("separation", 8)
+	_menu_label(box, "YETENEKLER", 44, Color("ffd36b"))
+	var info := _menu_label(box, "Kapalı bir yetenek açılmış olsa bile hiç çalışmaz. Elle toplamak isteyene.", 17, Color(1, 1, 1, 0.75))
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info.custom_minimum_size = Vector2(420, 0)
+	for key in TOGGLES:
+		var b := _menu_button(box, "")
+		b.pressed.connect(_on_abil_toggle.bind(key))
+		abil_buttons[key] = b
+	_menu_button(box, "Geri").pressed.connect(_on_abil_back)
+	_refresh_abil()
+
+
+func _refresh_abil() -> void:
+	for key in abil_buttons:
+		var b: Button = abil_buttons[key]
+		var nm := String(skills[key]["name"]).split(" [")[0]
+		var state := "Kapalı" if ability_off.get(key, false) else "Açık"
+		if _lvl(key) == 0:
+			state += "  (henüz açılmadı)"
+		b.text = "%s: %s" % [nm, state]
+
+
+func _on_abil_toggle(key: String) -> void:
+	ability_off[key] = not ability_off.get(key, false)
+	_save_settings()
+	_refresh_abil()
+
+
+func _open_abil() -> void:
+	menu_settings.visible = false
+	menu_abil.visible = true
+	_refresh_abil()
+
+
+func _on_abil_back() -> void:
+	menu_abil.visible = false
+	menu_settings.visible = true
+
+
+func _build_notes_menu() -> void:
+	menu_notes = Control.new()
+	menu_notes.size = Vector2(1600, 900)
+	menu_notes.visible = false
+	menu_layer.add_child(menu_notes)
+	var title := _menu_label(menu_notes, "NOTLAR VE BAŞARIMLAR", 44, Color("ffd36b"))
+	title.position = Vector2(0, 30)
+	title.size = Vector2(1600, 60)
+	var sc := ScrollContainer.new()
+	sc.position = Vector2(300, 110)
+	sc.size = Vector2(1000, 680)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	menu_notes.add_child(sc)
+	notes_list = VBoxContainer.new()
+	notes_list.custom_minimum_size = Vector2(980, 0)
+	notes_list.add_theme_constant_override("separation", 14)
+	sc.add_child(notes_list)
+	var back := _menu_button(menu_notes, "Geri")
+	back.position = Vector2(670, 810)
+	back.pressed.connect(_on_notes_back)
+
+
+func _open_notes_menu() -> void:
+	menu_main.visible = false
+	menu_notes.visible = true
+	for c in notes_list.get_children():
+		c.queue_free()
+	_menu_label(notes_list, "Başarımlar", 26, Color("c9a46a"))
+	for a in ACHV:
+		var got: bool = achv.get(a[0], false)
+		var l := _menu_label(notes_list, ("✔  " if got else "○  ") + "%s — %s" % [a[1], a[2]], 18, Color("9be07a") if got else Color(1, 1, 1, 0.55))
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_menu_label(notes_list, "Notlar (%d / %d)" % [notes_found.size(), NOTES.size()], 26, Color("c9a46a"))
+	if notes_found.is_empty():
+		_menu_label(notes_list, "Henüz not bulmadın. Yığınları toplayınca altlarından kâğıtlar çıkar.", 18, Color(1, 1, 1, 0.6))
+	for k in notes_found:
+		var l := _menu_label(notes_list, NOTES[int(k)], 18, Color("f6e7c8"))
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(960, 0)
+
+
+func _on_notes_back() -> void:
+	menu_notes.visible = false
+	menu_main.visible = true
+
+
+# ---------------- Dükkânın yeniden açılışı ----------------
+func _build_open_sign() -> void:
+	var hd := ROOM_D / 2.0
+	open_sign = Label3D.new()
+	open_sign.font_size = 72
+	open_sign.pixel_size = 0.006
+	open_sign.outline_size = 14
+	open_sign.shaded = false
+	open_sign.position = Vector3(0, DOOR_H - 0.35, hd - 0.2)
+	open_sign.rotation.y = PI
+	add_child(open_sign)
+	open_light = OmniLight3D.new()
+	open_light.position = Vector3(0, DOOR_H - 0.35, hd - 0.9)
+	open_light.omni_range = 4.0
+	open_light.light_color = Color(0.4, 1.0, 0.5)
+	add_child(open_light)
+	_set_open_sign(false)
+
+
+func _set_open_sign(on: bool) -> void:
+	if open_sign == null:
+		return
+	open_sign.text = "AÇIK" if on else "KAPALI"
+	open_sign.modulate = Color(0.6, 1.0, 0.65) if on else Color(0.55, 0.2, 0.18)
+	open_sign.outline_modulate = Color(0.1, 0.9, 0.3, 0.8) if on else Color(0, 0, 0, 0.6)
+	open_light.light_energy = 1.6 if on else 0.0
+
+
+func _grand_opening() -> void:
+	_set_open_sign(true)
+	_play(snd_set, true)
+	var k := 0
+	for g in ACTIVE_SETS:
+		get_tree().create_timer(0.25 * k).timeout.connect(_celebrate.bind(g))
+		k += 1
+	if not magic_used:
+		_unlock("yeteneksiz")
+	if elapsed < tasos.size() * 12.0:
+		_unlock("usta")
+	if place_count > 0 and float(place_count - wrong_count) / place_count >= 0.95:
+		_unlock("keskin")
+	save_dirty = true
+	get_tree().create_timer(0.25 * k + 2.5).timeout.connect(_show_results)
+
+
+func _show_results() -> void:
+	if end_layer == null:
+		end_layer = CanvasLayer.new()
+		end_layer.layer = 12
+		end_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+		add_child(end_layer)
+		var dim := ColorRect.new()
+		dim.color = Color(0.03, 0.02, 0.02, 0.78)
+		dim.size = Vector2(1600, 900)
+		end_layer.add_child(dim)
+		var root := Control.new()
+		root.size = Vector2(1600, 900)
+		end_layer.add_child(root)
+		var box := _menu_box(root)
+		box.position = Vector2(400, 70)
+		box.size = Vector2(800, 760)
+		box.add_theme_constant_override("separation", 10)
+		_menu_label(box, "DÜKKÂN YENİDEN AÇILDI", 52, Color("ffd36b"))
+		end_body = _menu_label(box, "", 22, Color("f6e7c8"))
+		_menu_button(box, "Dükkânda gez").pressed.connect(_close_results)
+	var s := int(elapsed)
+	var acc := 100.0 * float(place_count - wrong_count) / maxf(place_count, 1.0)
+	var grade := "Dağınık ama açık"
+	if acc >= 98.0:
+		grade = "Kusursuz koleksiyoner"
+	elif acc >= 90.0:
+		grade = "Titiz dükkâncı"
+	elif acc >= 75.0:
+		grade = "Düzenli dükkâncı"
+	var lines: Array = []
+	lines.append("%d taso, %d vitrin yerli yerinde" % [tasos.size(), ACTIVE_SETS])
+	lines.append("Toplam süre: %02d:%02d:%02d" % [floori(s / 3600.0), floori(s / 60.0) % 60, s % 60])
+	if place_count > 0:
+		lines.append("İlk seferde doğru yerleştirme: %%%d  (%d yerleştirme, %d yanlış)" % [roundi(acc), place_count, wrong_count])
+	lines.append("En uzun seri: %d" % best_streak)
+	lines.append("Bulunan notlar: %d / %d" % [notes_found.size(), NOTES.size()])
+	lines.append("Yetenek kullanımı: %s" % ("hiç yok" if not magic_used else "var"))
+	lines.append("")
+	lines.append("Değerlendirme: %s" % grade)
+	lines.append("")
+	for a in ACHV:
+		lines.append(("✔ " if achv.get(a[0], false) else "○ ") + String(a[1]))
+	end_body.text = "\n".join(lines)
+	end_layer.visible = true
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _close_results() -> void:
+	end_layer.visible = false
+	get_tree().paused = false
+	capture_grace = 0.8
+	if not touch_mode:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
