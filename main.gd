@@ -110,7 +110,7 @@ const COIN_SET := 25
 # ---------------- Durum ----------------
 var set_count := SETS.size()        # vitrin sayısı (34)
 ## Yerde olan setler: şimdilik yalnızca yeni çizimli Kor Vadisi. Diğer vitrinler boş bekler.
-const ACTIVE_SETS := 7
+const ACTIVE_SETS := 8
 var set_colors: Array[Color] = []
 var tasos: Array = []                 # Dictionary: grp, num
 var pile_xf: Array[Transform3D] = []  # yığındaki son konum
@@ -4949,7 +4949,7 @@ func _shop_decor() -> void:
 			bx.add_child(lb)
 			k += 1
 	var sign := Label3D.new()
-	sign.text = "YENİ SET\nKum Çölü"
+	sign.text = "YENİ SET\nMantar Ormanı"
 	sign.font_size = 48
 	sign.pixel_size = 0.0035
 	sign.outline_size = 8
