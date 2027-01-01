@@ -8,6 +8,12 @@ config_version=5
 config/name="Full Set: Collector's Shop"
 run/main_scene="res://menu.tscn"
 config/features=PackedStringArray("4.3")
+config/icon="res://icon.png"
+config/windows_native_icon="res://icon.ico"
+boot_splash/bg_color=Color(0.05, 0.025, 0.02, 1)
+boot_splash/image="res://icon.png"
+boot_splash/fullsize=false
+boot_splash/use_filter=true
 
 [display]
 

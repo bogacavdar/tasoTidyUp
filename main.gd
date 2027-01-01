@@ -249,6 +249,8 @@ var foot: AudioStreamPlayer
 var music_vol := 0.55
 var sfx_vol := 1.0
 var render_scale := 1.0
+var fullscreen := true                 # masaüstünde tam ekran (F11 ile de değişir)
+var fs_button: Button
 var snd_steps: Array = []
 var snd_pick: AudioStreamWAV
 var snd_drop: AudioStreamWAV
@@ -3322,16 +3324,18 @@ func _load_settings() -> void:
 			sfx_vol = float(d.get("sfx", sfx_vol))
 			render_scale = float(d.get("scale", render_scale))
 			adv_light = bool(d.get("adv2", adv_light))
+			fullscreen = bool(d.get("full", fullscreen))
 			for key in d.get("off", []):
 				ability_off[String(key)] = true
 	_apply_volumes()
 	get_viewport().scaling_3d_scale = render_scale
+	_apply_fullscreen()
 
 
 func _save_settings() -> void:
 	var f := FileAccess.open(SETTINGS_PATH, FileAccess.WRITE)
 	if f != null:
-		f.store_string(JSON.stringify({"mouse": mouse_sens, "touch": touch_sens, "volume": volume, "music": music_vol, "sfx": sfx_vol, "scale": render_scale, "adv2": adv_light, "off": ability_off.keys().filter(func(k): return ability_off[k])}))
+		f.store_string(JSON.stringify({"mouse": mouse_sens, "touch": touch_sens, "volume": volume, "music": music_vol, "sfx": sfx_vol, "scale": render_scale, "adv2": adv_light, "full": fullscreen, "off": ability_off.keys().filter(func(k): return ability_off[k])}))
 		f.close()
 
 
@@ -3424,6 +3428,10 @@ func _build_menu(has_save: bool) -> void:
 	if hi_gfx:
 		var gb := _menu_button(sbox, "Gelişmiş ışık: " + ("Açık" if adv_light else "Kapalı"))
 		gb.pressed.connect(_on_adv_toggle.bind(gb))
+	if _can_fullscreen():
+		fs_button = _menu_button(sbox, "")
+		fs_button.pressed.connect(_toggle_fullscreen)
+		_refresh_fs_button()
 	_menu_button(sbox, "Yetenekleri aç / kapat").pressed.connect(_open_abil)
 	_menu_button(sbox, "Rehberi baştan göster").pressed.connect(_on_tutorial_restart)
 	_menu_button(sbox, "Geri").pressed.connect(_on_settings_back)
@@ -3672,7 +3680,7 @@ func _build_hud() -> void:
 		_build_touch_ui(layer)
 	_build_tutorial(layer)
 	if not touch_mode:
-		help.text = "WASD yürü  •  Shift koş  •  Boşluk zıpla  •  Fare bak\nSol tık: taso al / boş yuvaya koy / dolu yuvadakini eline al\nSol tık basılı tutup sürükle: yuvadaki tasoyu taşı\nTekerlek: eldeki tasoyu seç\nQ: seçiliyi fırlat  •  Shift+Q: hepsini fırlat  •  Sağ tık (basılı): yakınlaştır\nTab: gelişim ağacı  •  B: albüm  •  Z/F/G/C: büyüler  •  Esc: menü"
+		help.text = "WASD yürü  •  Shift koş  •  Boşluk zıpla  •  Fare bak\nSol tık: taso al / boş yuvaya koy / dolu yuvadakini eline al\nSol tık basılı tutup sürükle: yuvadaki tasoyu taşı\nTekerlek: eldeki tasoyu seç\nQ: seçiliyi fırlat  •  Shift+Q: hepsini fırlat  •  Sağ tık (basılı): yakınlaştır\nTab: gelişim ağacı  •  B: albüm  •  Z/F/G/C: büyüler  •  Esc: menü  •  F11: tam ekran"
 
 
 ## Üstteki bilgi satırı: ikonlu küçük kartlar
@@ -5834,3 +5842,41 @@ func _mess_vitrines() -> void:
 	loading = false
 	_settle(holes)
 	save_dirty = true
+
+
+# ---------------- Tam ekran ----------------
+func _can_fullscreen() -> bool:
+	return OS.has_feature("pc") and not OS.has_feature("web")
+
+
+func _apply_fullscreen() -> void:
+	if not _can_fullscreen():
+		return
+	var want := DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED
+	if DisplayServer.window_get_mode() != want:
+		DisplayServer.window_set_mode(want)
+	if fs_key == null:
+		# F11 her yerde (menüler ve duraklatma dahil) çalışsın diye duraklamadan etkilenmeyen küçük bir dinleyici
+		fs_key = Node.new()
+		var sc := GDScript.new()
+		sc.source_code = "extends Node\nvar cb: Callable\nfunc _input(e: InputEvent) -> void:\n\tif e is InputEventKey and e.pressed and not e.echo and (e.keycode == KEY_F11 or (e.keycode == KEY_ENTER and e.alt_pressed)):\n\t\tcb.call()\n\t\tget_viewport().set_input_as_handled()\n"
+		sc.reload()
+		fs_key.set_script(sc)
+		fs_key.set("cb", _toggle_fullscreen)
+		fs_key.process_mode = Node.PROCESS_MODE_ALWAYS
+		add_child(fs_key)
+
+
+var fs_key: Node
+
+
+func _toggle_fullscreen() -> void:
+	fullscreen = not fullscreen
+	_apply_fullscreen()
+	_refresh_fs_button()
+	_save_settings()
+
+
+func _refresh_fs_button() -> void:
+	if fs_button != null:
+		fs_button.text = "Tam ekran: " + ("Açık" if fullscreen else "Kapalı") + "  (F11)"

@@ -54,6 +54,7 @@ const TIPS := [
 
 func _ready() -> void:
 	_migrate_old_save()
+	_early_fullscreen()
 	layer = CanvasLayer.new()
 	layer.layer = 100
 	add_child(layer)
@@ -354,3 +355,17 @@ func _on_done() -> void:
 		await get_tree().process_frame
 	await get_tree().create_timer(0.15).timeout
 	fade = 0.0
+
+
+## Yükleme ekranı da kayıtlı tam ekran ayarıyla açılsın (ilk açılışta tam ekran)
+func _early_fullscreen() -> void:
+	if not OS.has_feature("pc") or OS.has_feature("web"):
+		return
+	var full := true
+	if FileAccess.file_exists("user://ayarlar.json"):
+		var f := FileAccess.open("user://ayarlar.json", FileAccess.READ)
+		var parsed: Variant = JSON.parse_string(f.get_as_text())
+		f.close()
+		if typeof(parsed) == TYPE_DICTIONARY:
+			full = bool((parsed as Dictionary).get("full", true))
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if full else DisplayServer.WINDOW_MODE_WINDOWED)
